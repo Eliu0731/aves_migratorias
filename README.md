@@ -38,7 +38,7 @@ Pueblos y ciudades, picos (con la altura leída del DEM Copernicus GLO-90), mont
 
 ## Cómo se calcula
 
-- Se descargan registros de la especie desde la API de GBIF (sin clave), con páginas al azar por año y mes, para no depender del orden del índice.
+- Se descargan registros de la especie desde la API de GBIF (sin clave): una consulta por año y semana, con una página tomada al azar entre los primeros miles de registros, varias consultas a la vez y reintentos. Lo descargado se guarda por partes en `/content/aves_migratorias/partes/`, así que si se corta, al volver a correr solo baja lo que falta.
 - Los registros se agrupan por semana del año, se suavizan en el espacio y en el tiempo, y cada semana se normaliza para que el total de aves sea el mismo.
 - Las aves dibujadas pasan de una semana a la siguiente con un transporte óptimo (Sinkhorn) entre las dos densidades.
 

@@ -80,17 +80,31 @@ BLANCO_VERDE = np.array([245, 255, 225], np.float32) / 255.0
 # ==========================================================================
 # 1. Datos de GBIF
 # ==========================================================================
-def _get(url, params, tries=4):
+_SESION = None
+
+
+def _get(url, params, tries=7, timeout=90):
+    """GET con reintentos y espera creciente (2, 4, 8, 16, 30 s...)."""
     import requests
+    global _SESION
+    if _SESION is None:
+        _SESION = requests.Session()
+        _SESION.headers["User-Agent"] = "aves-migratorias-colab/1.1"
+        ad = requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=8)
+        _SESION.mount("https://", ad)
+    ultimo = ""
     for k in range(tries):
         try:
-            r = requests.get(url, params=params, timeout=60)
+            r = _SESION.get(url, params=params, timeout=timeout)
             if r.status_code == 200:
                 return r.json()
-        except Exception:
-            pass
-        time.sleep(1.5 * (k + 1))
-    raise RuntimeError("El servidor no respondió: %s" % url)
+            ultimo = "HTTP %d" % r.status_code
+            if r.status_code in (400, 404):
+                break
+        except Exception as e:
+            ultimo = type(e).__name__
+        time.sleep(min(30, 2 ** (k + 1)) * (0.75 + 0.5 * random.random()))
+    raise RuntimeError("El servidor no respondió: %s (%s)" % (url, ultimo))
 
 
 def taxon_key(cientifico):
@@ -100,49 +114,119 @@ def taxon_key(cientifico):
     return j.get("acceptedUsageKey", j["usageKey"])
 
 
-def descargar_gbif(cientifico, anio_ini=2012, anio_fin=2025, por_mes=6000,
-                   progreso=None, semilla=1):
-    """Devuelve dict con arrays lat, lon, doy (día del año) y metadatos de cita.
-    Toma hasta `por_mes` registros por mes del año (sumando todos los años),
-    leyendo páginas al azar para que la muestra no dependa del orden del índice."""
-    rng = random.Random(semilla)
+def _semanas_de_anio(anio):
+    """52 intervalos (inicio, fin) de 7 días; la semana 52 llega al 31 de diciembre."""
+    ini = dt.date(anio, 1, 1)
+    out = []
+    for k in range(52):
+        a = ini + dt.timedelta(days=7 * k)
+        b = (ini + dt.timedelta(days=7 * k + 6)) if k < 51 else dt.date(anio, 12, 31)
+        out.append((a.isoformat(), b.isoformat()))
+    return out
+
+
+def descargar_gbif(cientifico, anio_ini=2018, anio_fin=2025, por_mes=4000,
+                   progreso=None, semilla=1, carpeta_parcial=None, hilos=6):
+    """Registros de GBIF por año y semana del año.
+
+    - Una consulta por (año, semana), con una página de 300 registros tomada en una
+      posición al azar entre los primeros miles (las páginas profundas son lentas en GBIF).
+    - Varias consultas a la vez (`hilos`), con reintentos y espera creciente.
+    - Lo descargado se guarda por partes en `carpeta_parcial`: si se corta, al volver
+      a correr solo baja lo que falta.
+    - Las semanas que fallan se reintentan al final; si aun así fallan, se saltan."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     key = taxon_key(cientifico)
     base = "https://api.gbif.org/v1/occurrence/search"
     comun = {"taxonKey": key, "hasCoordinate": "true", "hasGeospatialIssue": "false",
-             "occurrenceStatus": "PRESENT", "basisOfRecord": "HUMAN_OBSERVATION"}
+             "occurrenceStatus": "PRESENT", "basisOfRecord": "HUMAN_OBSERVATION", "limit": 300}
     anios = list(range(anio_ini, anio_fin + 1))
-    lat, lon, doy, datasets = [], [], [], {}
-    total_tareas = 12 * len(anios)
-    hecho = 0
-    for mes in range(1, 13):
-        cuota = max(300, por_mes // len(anios))
-        for anio in anios:
-            p = dict(comun, year=anio, month=mes, limit=0)
-            n = _get(base, p)["count"]
-            n_acc = min(n, 100000 - 300)
-            paginas = int(math.ceil(min(cuota, n) / 300.0))
-            offsets = list(range(0, max(n_acc, 1), 300))
-            rng.shuffle(offsets)
-            for off in offsets[:paginas]:
-                p = dict(comun, year=anio, month=mes, limit=300, offset=off)
-                for r in _get(base, p).get("results", []):
-                    d, m = r.get("day"), r.get("month")
-                    if d is None or m is None:
-                        continue
-                    try:
-                        j = dt.date(2021, int(m), int(d)).timetuple().tm_yday
-                    except ValueError:
-                        continue
-                    lat.append(r["decimalLatitude"]); lon.append(r["decimalLongitude"])
-                    doy.append(j)
-                    k = r.get("datasetKey")
-                    datasets[k] = datasets.get(k, 0) + 1
-            hecho += 1
-            if progreso:
-                progreso(hecho / total_tareas, "GBIF %s %d-%02d (%d registros)" % (cientifico, anio, mes, len(lat)))
-    return {"lat": np.array(lat), "lon": np.array(lon), "doy": np.array(doy),
+    por_celda = max(100, int(math.ceil(por_mes * 12 / 52.0 / len(anios))))
+    paginas = max(1, int(math.ceil(por_celda / 300.0)))
+    tareas = [(a, k, r) for a in anios for k, r in enumerate(_semanas_de_anio(a))]
+    hechas = {}
+    if carpeta_parcial:
+        os.makedirs(carpeta_parcial, exist_ok=True)
+        for (a, k, _) in tareas:
+            f = os.path.join(carpeta_parcial, "%d_%02d.npy" % (a, k))
+            if os.path.exists(f):
+                hechas[(a, k)] = np.load(f)
+    pendientes = [t for t in tareas if (t[0], t[1]) not in hechas]
+    candado = threading.Lock()
+    datasets = {}
+    n_total = len(tareas)
+
+    def bajar(t):
+        a, k, (d1, d2) = t
+        rng = random.Random(hash((semilla, a, k)))
+        filas = []
+        j = _get(base, dict(comun, eventDate="%s,%s" % (d1, d2), offset=0))
+        n = j.get("count", 0)
+        resultados = [j.get("results", [])]
+        if n > 300:
+            tope = max(0, min(n, 3000) - 300)
+            offs = sorted(set(rng.randrange(0, tope + 1, 50) for _ in range(paginas)))
+            resultados = []          # cambia la página 0 por páginas al azar
+            for off in offs:
+                if off == 0 and not resultados:
+                    resultados.append(j.get("results", []))
+                else:
+                    resultados.append(_get(base, dict(comun, eventDate="%s,%s" % (d1, d2), offset=off))
+                                      .get("results", []))
+        vistos = set()
+        for res in resultados:
+            for r in res:
+                if r.get("key") in vistos:
+                    continue
+                vistos.add(r.get("key"))
+                d, m = r.get("day"), r.get("month")
+                if d is None or m is None:
+                    continue
+                try:
+                    doy = dt.date(2021, int(m), int(d)).timetuple().tm_yday
+                except ValueError:
+                    continue
+                filas.append((r["decimalLatitude"], r["decimalLongitude"], doy))
+                kd = r.get("datasetKey")
+                with candado:
+                    datasets[kd] = datasets.get(kd, 0) + 1
+        arr = np.array(filas, np.float32).reshape(-1, 3)
+        if carpeta_parcial:
+            np.save(os.path.join(carpeta_parcial, "%d_%02d.npy" % (a, k)), arr)
+        return arr
+
+    t0 = time.time()
+    for ronda in range(2):
+        fallidas = []
+        if not pendientes:
+            break
+        with ThreadPoolExecutor(max_workers=hilos) as ex:
+            fut = {ex.submit(bajar, t): t for t in pendientes}
+            for f in as_completed(fut):
+                t = fut[f]
+                try:
+                    hechas[(t[0], t[1])] = f.result()
+                except Exception:
+                    fallidas.append(t)
+                if progreso:
+                    n_ok = len(hechas)
+                    trans = time.time() - t0
+                    falta = (trans / max(1, n_ok - (n_total - len(pendientes)))) * (n_total - n_ok)
+                    progreso(n_ok / n_total, "GBIF %s: %d de %d semanas (%d registros, faltan ~%d s)%s" %
+                             (cientifico, n_ok, n_total, sum(len(v) for v in hechas.values()), falta,
+                              "  reintentando %d" % len(fallidas) if ronda else ""))
+        pendientes = fallidas
+        if fallidas and ronda == 0:
+            time.sleep(20)
+    if pendientes:
+        print("Aviso: GBIF no respondió para %d de %d semanas; se saltaron. "
+              "Vuelve a correr para bajarlas (lo demás ya está guardado)." % (len(pendientes), n_total))
+    todo = np.concatenate([v for v in hechas.values() if len(v)] or [np.zeros((0, 3), np.float32)])
+    return {"lat": todo[:, 0].astype(float), "lon": todo[:, 1].astype(float), "doy": todo[:, 2].astype(int),
             "taxonKey": key, "datasets": datasets, "anios": (anio_ini, anio_fin),
-            "consultado": dt.date.today().isoformat(), "fuente": "GBIF"}
+            "consultado": dt.date.today().isoformat(), "fuente": "GBIF",
+            "semanas_faltantes": len(pendientes)}
 
 
 def guardar_datos(datos, ruta):
