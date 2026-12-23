@@ -406,8 +406,26 @@ def densidades_semanales(datos, enc, celda_px=28, sigma_celdas=1.3, tierra=None,
         tt = np.zeros((ny, nx)); tt[pad:pad + t.shape[0], pad:pad + t.shape[1]] = t[:ny - 2 * pad, :nx - 2 * pad]
         tt = ndimage.maximum_filter(tt, 2)
         Dt *= (0.08 + 0.92 * np.clip(tt * 1.6, 0, 1))[None]
+    suma = Dt.sum(axis=(1, 2))
+    llenas = np.flatnonzero(suma > 0)
+    if len(llenas) == 0:
+        raise ValueError("Ningún registro cae dentro del mapa; prueba otros años u otra especie.")
+    Dt[llenas] /= suma[llenas][:, None, None]
+    # Semanas sin registros dentro del mapa: se rellenan mezclando la semana con datos
+    # anterior y la siguiente (en ciclo), para que las aves no desaparezcan ni falle el video.
+    vacias = [k for k in range(52) if suma[k] <= 0]
+    for k in vacias:
+        ant = max((j for j in llenas if j < k), default=llenas[-1])
+        sig = min((j for j in llenas if j > k), default=llenas[0])
+        d_ant = (k - ant) % 52 or 52
+        d_sig = (sig - k) % 52 or 52
+        t = d_ant / float(d_ant + d_sig)
+        Dt[k] = (1 - t) * Dt[ant] + t * Dt[sig]
+    if vacias:
+        print("Aviso: %d semana(s) sin registros dentro del mapa (%s); se rellenaron con las semanas vecinas."
+              % (len(vacias), ", ".join(str(k + 1) for k in vacias)))
     Dt /= np.maximum(Dt.sum(axis=(1, 2), keepdims=True), 1e-12)
-    return {"D": Dt, "celda": celda_px, "pad": pad, "conteo": conteo}
+    return {"D": Dt, "celda": celda_px, "pad": pad, "conteo": conteo, "semanas_rellenas": vacias}
 
 
 def _sinkhorn(a, b, C, eps, iters=400):
@@ -433,6 +451,9 @@ def trayectorias(dens, n=6000, semana_ini=30, max_celdas=1400, eps=0.004, semill
     def soporte(s):
         v = D[s].ravel()
         idx = np.flatnonzero(v > 0)
+        if len(idx) == 0:          # no debería pasar (las semanas vacías se rellenan), pero por si acaso
+            v = D.sum(0).ravel()
+            idx = np.flatnonzero(v > 0)
         if len(idx) > max_celdas:
             idx = idx[np.argsort(v[idx])[::-1][:max_celdas]]
         p = v[idx] / v[idx].sum()
