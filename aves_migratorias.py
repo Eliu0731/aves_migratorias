@@ -11,7 +11,7 @@ Flujo:
   4. render_video(): relieve gris (Natural Earth), estelas brillantes del color del ave, reloj,
      estación, tarjeta de la especie, leyenda y créditos; salida MP4 con ffmpeg.
 
-Créditos del mapa: "@elisaurysuárez | Inspirado en Milos Popovic".
+Créditos del mapa: "@elisaurysuárez".
 """
 import io, math, os, random, subprocess, time, json, datetime as dt
 import numpy as np
@@ -789,7 +789,7 @@ def creditos_texto(datos, especie_cientifico, extra=None):
     a1, a2 = datos.get("anios", ("", ""))
     lineas = ["Datos: registros de %s vía GBIF.org (sobre todo eBird), %s–%s, consultados %s; CC0, CC BY y CC BY-NC" %
               (especie_cientifico, a1, a2, datos.get("consultado", "")),
-              "Relieve: Natural Earth · Costas y fronteras: GSHHG · @elisaurysuárez | Inspirado en Milos Popovic"]
+              "Relieve: Natural Earth · Costas y fronteras: GSHHG · @elisaurysuárez"]
     if extra:
         lineas.insert(1, extra)
     return lineas

@@ -57,4 +57,4 @@ Es una animación de dónde se registra la especie, no un seguimiento por GPS: e
 
 ## Créditos
 
-@elisaurysuárez | Inspirado en Milos Popovic
+@elisaurysuárez
