@@ -8,7 +8,7 @@ Flujo:
   2. densidades_semanales(): rejilla semanal (52 semanas) suavizada en espacio y tiempo.
   3. trayectorias(): partículas que pasan de una semana a la siguiente siguiendo un
      transporte óptimo (Sinkhorn) entre densidades consecutivas.
-  4. render_video(): fondo NASA Blue Marble oscurecido, estelas brillantes, reloj,
+  4. render_video(): relieve gris (Natural Earth), estelas brillantes del color del ave, reloj,
      estación, tarjeta de la especie, leyenda y créditos; salida MP4 con ffmpeg.
 
 Créditos del mapa: "@elisaurysuárez | Inspirado en Milos Popovic".
@@ -23,18 +23,28 @@ from pyproj import Transformer
 # Especies: aves que pasan el invierno (o pasan) por La Española
 # nombre en pantalla -> (nombre científico, nombre en inglés)
 # --------------------------------------------------------------------------
+# nombre en pantalla -> (nombre científico, nombre en inglés, color de las estelas, de dónde sale el color)
+# El color es el del ave cuando el ave tiene un color vivo; si es parda, gris o blanco y negro,
+# se usa otro color vivo para que las estelas se lean sobre el fondo oscuro.
 ESPECIES = {
-    "Zorzal de Bicknell": ("Catharus bicknelli", "Bicknell's Thrush"),
-    "Reinita azul": ("Setophaga caerulescens", "Black-throated Blue Warbler"),
-    "Candelita": ("Setophaga ruticilla", "American Redstart"),
-    "Pegapalo": ("Mniotilta varia", "Black-and-white Warbler"),
-    "Reinita tigrina": ("Setophaga tigrina", "Cape May Warbler"),
-    "Reinita galana": ("Setophaga discolor", "Prairie Warbler"),
-    "Reinita palmar": ("Setophaga palmarum", "Palm Warbler"),
-    "Pizpita dorada": ("Seiurus aurocapilla", "Ovenbird"),
-    "Reinita pechidorada": ("Setophaga americana", "Northern Parula"),
-    "Reinita de Swainson": ("Limnothlypis swainsonii", "Swainson's Warbler"),
+    "Zorzal de Bicknell": ("Catharus bicknelli", "Bicknell's Thrush", "#FF4F7B", "alterno (el ave es parda)"),
+    "Reinita azul": ("Setophaga caerulescens", "Black-throated Blue Warbler", "#3FA9FF", "azul del dorso del macho"),
+    "Candelita": ("Setophaga ruticilla", "American Redstart", "#FF7A1A", "naranja de los parches del macho"),
+    "Pegapalo": ("Mniotilta varia", "Black-and-white Warbler", "#B6FF3B", "alterno (el ave es blanca y negra)"),
+    "Reinita tigrina": ("Setophaga tigrina", "Cape May Warbler", "#FFD21F", "amarillo del pecho"),
+    "Reinita galana": ("Setophaga discolor", "Prairie Warbler", "#F5EE30", "amarillo limón del pecho"),
+    "Reinita palmar": ("Setophaga palmarum", "Palm Warbler", "#FFB81C", "amarillo de la cola y el pecho"),
+    "Pizpita dorada": ("Seiurus aurocapilla", "Ovenbird", "#FF9F2E", "naranja de la corona"),
+    "Reinita pechidorada": ("Setophaga americana", "Northern Parula", "#FFCF3A", "amarillo de la garganta"),
+    "Reinita de Swainson": ("Limnothlypis swainsonii", "Swainson's Warbler", "#2EE6D6", "alterno (el ave es parda)"),
 }
+COLOR_OTRA = "#FFD21F"
+
+
+def color_rgb(hexa):
+    hexa = hexa.lstrip("#")
+    return np.array([int(hexa[i:i + 2], 16) for i in (0, 2, 4)], np.float32) / 255.0
+
 
 MESES = ["ENE", "FEB", "MAR", "ABR", "MAY", "JUN", "JUL", "AGO", "SEP", "OCT", "NOV", "DIC"]
 INICIALES = ["E", "F", "M", "A", "M", "J", "J", "A", "S", "O", "N", "D"]
@@ -70,11 +80,9 @@ MONTANAS = [
     ("Adirondacks", 44.10, -74.20), ("Montes Chic-Chocs", 48.95, -66.30),
     ("Sierra Madre Oriental", 23.50, -99.80),
 ]
-MARES = [("OCÉANO ATLÁNTICO", 30.0, -62.0), ("MAR CARIBE", 15.0, -75.0),
+MARES = [("OCÉANO ATLÁNTICO", 30.0, -62.0), ("MAR CARIBE", 14.8, -75.0), ("OCÉANO PACÍFICO", 12.0, -95.0),
          ("GOLFO DE MÉXICO", 25.3, -90.5)]
 
-VERDE = np.array([205, 245, 160], np.float32) / 255.0   # estela verde claro
-BLANCO_VERDE = np.array([245, 255, 225], np.float32) / 255.0
 
 
 # ==========================================================================
@@ -286,9 +294,9 @@ def encuadre_auto(datos, W=1080, H=1920, incluir=((-71.0, 19.0),), margen=0.12):
     ancho, alto = (xs.max() - xs.min()), (ys.max() - ys.min())
     alto_m = max(alto, ancho * H / W) * (1 + 2 * margen)
     # en vertical deja espacio abajo para la tarjeta (el 25 % inferior del lienzo)
-    reserva = 0.22 if H > W else 0.0
+    reserva = 0.34 if H > W else 0.0
     alto_m /= (1 - reserva)
-    dy = -(alto_m * reserva * 0.55)
+    dy = -(alto_m * reserva * 0.5)
     return Encuadre(lon_c, lat_c, alto_m / 1000.0, W, H, 0.0, dy / 1000.0)
 
 
@@ -297,29 +305,40 @@ def _ruta_basemap_data():
     return list(bd.__path__)[0]
 
 
-def fondo(enc, brillo=0.55):
-    """NASA Blue Marble (incluido en basemap-data, dominio público), oscurecido y frío."""
-    img = np.asarray(Image.open(os.path.join(_ruta_basemap_data(), "bmng.jpg")).convert("RGB"),
-                     np.float32) / 255.0
-    h, w, _ = img.shape
+def fondo(enc):
+    """Relieve gris con sombreado y mar azul muy oscuro, al estilo del video de ejemplo.
+    Sale de Natural Earth Shaded Relief (dominio público, incluido en basemap-data):
+    se toma solo el sombreado del relieve y se pinta la tierra en gris."""
+    ruta = os.path.join(_ruta_basemap_data(), "shadedrelief.jpg")
+    Image.MAX_IMAGE_PIXELS = None
+    im = Image.open(ruta)
+    w, h = im.size
     py, px = np.mgrid[0:enc.H, 0:enc.W].astype(np.float64)
     lon, lat = enc.px_a_lonlat(px + 0.5, py + 0.5)
     fx = (lon + 180.0) / 360.0 * w - 0.5
     fy = (90.0 - lat) / 180.0 * h - 0.5
+    x0, x1 = int(max(0, np.floor(fx.min()) - 2)), int(min(w, np.ceil(fx.max()) + 3))
+    y0, y1 = int(max(0, np.floor(fy.min()) - 2)), int(min(h, np.ceil(fy.max()) + 3))
+    sub = np.asarray(im.crop((x0, y0, x1, y1)).convert("RGB"), np.float32) / 255.0
     out = np.zeros((enc.H, enc.W, 3), np.float32)
     for c in range(3):
-        out[..., c] = ndimage.map_coordinates(img[..., c], [fy, fx % w], order=1, mode="nearest")
-    lum = out @ np.array([0.30, 0.55, 0.15], np.float32)
-    agua = np.clip((out[..., 2] - out[..., 0]) * 4.0, 0, 1)          # azul dominante = mar
+        out[..., c] = ndimage.map_coordinates(sub[..., c], [fy - y0, fx - x0], order=1, mode="nearest")
+    r, g, b = out[..., 0], out[..., 1], out[..., 2]
+    agua = np.clip((b - r - 0.10) * 6.0, 0, 1)                 # en el relieve el mar es azul
+    agua = ndimage.gaussian_filter(agua, 0.8)
     tierra = 1 - agua
-    gris = lum[..., None] * np.array([0.92, 0.98, 1.08], np.float32)
-    base = 0.35 * out + 0.65 * gris
-    base = base * brillo * (0.55 + 0.45 * tierra[..., None])
-    mar = np.array([0.035, 0.055, 0.085], np.float32)
-    base = base * tierra[..., None] + (mar + base * 0.6) * agua[..., None]
-    # viñeta suave
+    lum = 0.30 * r + 0.55 * g + 0.15 * b
+    # sombreado: diferencia con la media local (quita el color hipsométrico, deja las sombras)
+    media = ndimage.gaussian_filter(lum, 6 * enc.W / 1080.0)
+    sombra = np.clip((ndimage.gaussian_filter(lum, 0.9 * enc.W / 1080.0) - media) * 1.15, -0.16, 0.16)
+    gris = 0.205 + sombra * 0.9 + 0.04 * (lum - 0.55)
+    gris_rgb = np.stack([gris * 0.96, gris * 0.99, gris * 1.06], -1)
+    # mar: más claro sobre la plataforma (cerca de la costa), muy oscuro en lo profundo
+    prof = np.clip((0.80 - lum) * 1.6, 0, 1)
+    mar = np.stack([0.045 + 0.05 * (1 - prof), 0.060 + 0.06 * (1 - prof), 0.092 + 0.08 * (1 - prof)], -1)
+    base = gris_rgb * tierra[..., None] + mar * agua[..., None]
     vy = np.linspace(-1, 1, enc.H)[:, None]; vx = np.linspace(-1, 1, enc.W)[None, :]
-    vin = 1 - 0.35 * np.clip(vx ** 2 * 0.6 + vy ** 2 * 0.5, 0, 1)
+    vin = 1 - 0.30 * np.clip(vx ** 2 * 0.5 + vy ** 2 * 0.45, 0, 1)
     return np.clip(base * vin[..., None], 0, 1), tierra
 
 
@@ -463,11 +482,15 @@ def posicion_en(tray, s, fase):
 # 4. Dibujo
 # ==========================================================================
 def _fuente(dir_fuentes, peso, tam):
-    nombres = {"medium": "FiraSans-Medium.ttf", "regular": "FiraSans-Regular.ttf",
-               "light": "FiraSans-Light.ttf", "bold": "FiraSans-Bold.ttf",
-               "italic": "FiraSans-Italic.ttf"}
-    for n in (nombres.get(peso), nombres["medium"], nombres["regular"]):
-        if n and os.path.exists(os.path.join(dir_fuentes, n)):
+    nombres = {"black": ["Montserrat-ExtraBold.ttf", "Montserrat-Bold.ttf", "FiraSans-Bold.ttf", "FiraSans-Medium.ttf"],
+               "bold": ["Montserrat-Bold.ttf", "FiraSans-Bold.ttf", "FiraSans-Medium.ttf"],
+               "semibold": ["Montserrat-SemiBold.ttf", "FiraSans-Medium.ttf"],
+               "medium": ["Montserrat-Medium.ttf", "FiraSans-Medium.ttf"],
+               "regular": ["Montserrat-Regular.ttf", "FiraSans-Regular.ttf"],
+               "light": ["Montserrat-Light.ttf", "FiraSans-Light.ttf"],
+               "italic": ["Montserrat-Italic.ttf", "FiraSans-Italic.ttf", "FiraSans-Regular.ttf"]}
+    for n in nombres.get(peso, []) + ["Montserrat-Regular.ttf", "FiraSans-Regular.ttf", "FiraSans-Medium.ttf"]:
+        if os.path.exists(os.path.join(dir_fuentes, n)):
             return ImageFont.truetype(os.path.join(dir_fuentes, n), tam)
     return ImageFont.load_default(size=tam)
 
@@ -481,141 +504,157 @@ def _texto_sombra(dr, xy, txt, f, fill=(255, 255, 255, 235), sombra=(0, 0, 0, 17
     dr.text((x, y), txt, font=f, fill=fill, anchor=anchor)
 
 
+def _medidas_tarjeta(W, H):
+    s = min(W, H) / 1080.0
+    pw = int(min(0.41 * W, 0.30 * H / 0.75))
+    ph = int(pw * 0.75)
+    y_cient = int(H - 255 * s)
+    fy = y_cient - int(14 * s) - ph
+    y0 = fy - int(70 * s)
+    return s, pw, ph, fy, y0, y_cient
+
+
 def capa_estatica(enc, opciones, info):
     """RGBA con líneas de referencia, etiquetas, tarjeta, leyenda y créditos."""
     W, H = enc.W, enc.H
-    s = min(W, H) / 1080.0
     F = opciones["dir_fuentes"]
-    # medidas de la tarjeta (abajo a la izquierda)
-    fw = fh = int(min(330 * s, H * 0.17))
-    fy = int(H - 120 * s - fh)
-    y0 = int(fy - 52 * s)
+    s, pw, ph, fy, y0, y_cient = _medidas_tarjeta(W, H)
+    x_t = int(36 * s)
     capa = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     lin = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     dl = ImageDraw.Draw(lin)
     if opciones.get("costas", True):
         for a in segmentos(enc, "coast"):
-            dl.line([tuple(p) for p in a], fill=(200, 215, 235, 70), width=max(1, int(1.2 * s)))
+            dl.line([tuple(p) for p in a], fill=(150, 160, 175, 60), width=max(1, int(1.0 * s)))
     if opciones.get("fronteras", True):
         for a in segmentos(enc, "countries"):
-            dl.line([tuple(p) for p in a], fill=(200, 215, 235, 45), width=1)
+            dl.line([tuple(p) for p in a], fill=(150, 160, 175, 40), width=1)
     if opciones.get("rios", False):
         for a in segmentos(enc, "rivers"):
-            dl.line([tuple(p) for p in a], fill=(120, 170, 230, 90), width=max(1, int(1.3 * s)))
+            dl.line([tuple(p) for p in a], fill=(110, 150, 200, 85), width=max(1, int(1.3 * s)))
     capa = Image.alpha_composite(capa, lin)
     dr = ImageDraw.Draw(capa)
-
-    zona_tarjeta = y0 - 10 * s if H > W else H - 40 * s
     ocupado = []
+    zona_tarjeta = y0 - 10 * s if H > W else H - 60 * s
 
     def dentro(px, py, margen=40):
         if not (margen < px < W - margen and 40 * s < py < zona_tarjeta - 20):
             return False
-        if px < 300 * s and py < 380 * s:      # reloj y estación
+        if px < 320 * s and py < 430 * s:          # estación y reloj
             return False
-        if H <= W and px < 40 * s + fw + 420 * s and py > y0 - 20 * s:   # tarjeta en horizontal
+        if H <= W and px < x_t + pw + 60 * s and py > y0 - 20 * s:   # tarjeta en horizontal
             return False
         return True
 
     def libre(caja):
-        x0, y0, x1, y1 = caja
-        for (a0, b0, a1, b1) in ocupado:
-            if x0 < a1 and a0 < x1 and y0 < b1 and b0 < y1:
+        a0, b0, a1, b1 = caja
+        for (c0, d0, c1, d1) in ocupado:
+            if a0 < c1 and c0 < a1 and b0 < d1 and d0 < b1:
                 return False
         ocupado.append(caja)
         return True
 
     def caja_txt(x, y, txt, f, anchor):
         b = dr.textbbox((x, y), txt, font=f, anchor=anchor)
-        return (b[0] - 4, b[1] - 3, b[2] + 4, b[3] + 3)
+        return (b[0] - 5, b[1] - 4, b[2] + 5, b[3] + 4)
 
-    # Las ciudades primero; picos, montañas y mares solo donde no tapan otra etiqueta
+    # cabecera (arriba a la derecha del reloj)
+    f1 = _fuente(F, "medium", int(17 * s)); f2 = _fuente(F, "semibold", int(27 * s))
+    hx, hy = int(W * 0.40) if H > W else int(380 * s), int(118 * s)
+    dr.text((hx, hy), " ".join("MAPA ANIMADO"), font=f1, fill=(200, 205, 215, 200), anchor="ls")
+    t1 = "aves que llegan a "
+    _texto_sombra(dr, (hx, hy + 38 * s), t1, f2, anchor="ls", r=1)
+    ancho1 = dr.textlength(t1, font=f2)
+    c = tuple(int(v * 255) for v in info.get("color", color_rgb(COLOR_OTRA)))
+    _texto_sombra(dr, (hx + ancho1, hy + 38 * s), "RD", f2, fill=c + (255,), anchor="ls", r=1)
+    ocupado.append((hx - 10, hy - 30 * s, hx + ancho1 + 80 * s, hy + 50 * s))
+
     if opciones.get("ciudades", True):
-        f = _fuente(F, "medium", int(19 * s))
+        f = _fuente(F, "semibold", int(23 * s))
         for n, la, lo in CIUDADES:
             px, py = enc.a_px(lo, la)
             if dentro(px, py):
                 px, py = float(px), float(py)
-                if not libre(caja_txt(px + 8 * s, py, n, f, "lm")[:0] + (px - 6 * s,) + caja_txt(px + 8 * s, py, n, f, "lm")[1:]):
+                cj = caja_txt(px + 10 * s, py, n, f, "lm")
+                if not libre((px - 7 * s,) + cj[1:]):
                     continue
-                r = 3.2 * s
-                dr.ellipse([px - r, py - r, px + r, py + r], outline=(255, 255, 255, 230), width=max(1, int(1.4 * s)))
-                _texto_sombra(dr, (px + 8 * s, py), n, f, anchor="lm")
+                r = 4.0 * s
+                dr.ellipse([px - r, py - r, px + r, py + r], outline=(255, 255, 255, 235), width=max(1, int(1.6 * s)))
+                _texto_sombra(dr, (px + 10 * s, py), n, f, anchor="lm", sombra=(0, 0, 0, 150))
     if opciones.get("picos", False):
-        f = _fuente(F, "regular", int(16 * s))
+        f = _fuente(F, "medium", int(18 * s))
         alturas = info.get("alturas_picos", {})
         for n, la, lo in PICOS:
             px, py = enc.a_px(lo, la)
             if dentro(px, py):
                 px, py = float(px), float(py)
                 txt = n + ("  %d m" % alturas[n] if n in alturas else "")
-                c = caja_txt(px + 9 * s, py, txt, f, "lm")
-                if not libre((px - 7 * s,) + c[1:]):
+                cj = caja_txt(px + 10 * s, py, txt, f, "lm")
+                if not libre((px - 7 * s,) + cj[1:]):
                     continue
-                t = 5 * s
-                dr.polygon([(px, py - t), (px - t, py + t * 0.8), (px + t, py + t * 0.8)],
-                           fill=(255, 235, 200, 220))
-                _texto_sombra(dr, (px + 9 * s, py), txt, f, fill=(255, 235, 200, 220), anchor="lm", r=1)
+                t = 6 * s
+                dr.polygon([(px, py - t), (px - t, py + t * 0.8), (px + t, py + t * 0.8)], fill=(240, 228, 205, 225))
+                _texto_sombra(dr, (px + 10 * s, py), txt, f, fill=(240, 228, 205, 225), anchor="lm", r=1)
     if opciones.get("montanas", False):
-        f = _fuente(F, "italic", int(17 * s))
+        f = _fuente(F, "medium", int(16 * s))
         for n, la, lo in MONTANAS:
             px, py = enc.a_px(lo, la)
-            if dentro(px, py, 90) and libre(caja_txt(float(px), float(py), n, f, "mm")):
-                _texto_sombra(dr, (float(px), float(py)), n, f, fill=(225, 205, 170, 190), anchor="mm", r=1)
+            t = " ".join(n.upper())
+            if dentro(px, py, 90) and libre(caja_txt(float(px), float(py), t, f, "mm")):
+                dr.text((float(px), float(py)), t, font=f, fill=(185, 175, 160, 150), anchor="mm")
     if opciones.get("mares", True):
         f = _fuente(F, "medium", int(17 * s))
         for n, la, lo in MARES:
             px, py = enc.a_px(lo, la)
-            if dentro(px, py, 120) and libre(caja_txt(float(px), float(py), n, f, "mm")):
-                dr.text((float(px), float(py)), n, font=f, fill=(170, 190, 215, 80), anchor="mm")
+            if dentro(px, py, 140) and libre(caja_txt(float(px), float(py), n, f, "mm")):
+                dr.text((float(px), float(py)), n, font=f, fill=(150, 160, 175, 150), anchor="mm")
 
-    # ---- tarjeta de la especie (abajo) ----
-    fT = _fuente(F, "bold", int(34 * s))
-    _texto_sombra(dr, (int(40 * s), y0), info["nombre"].upper(), fT, anchor="la")
+    # ---- tarjeta de la especie ----
+    fT = _fuente(F, "black", int(54 * s))
+    nombre = info["nombre"].upper()
+    while dr.textlength(nombre, font=fT) > W - 2 * x_t and fT.size > 20:
+        fT = _fuente(F, "black", fT.size - 2)
+    _texto_sombra(dr, (x_t, y0), nombre, fT, anchor="la", r=2, sombra=(0, 0, 0, 140))
+    borde = tuple(int(v) for v in (0.55 * np.array(c) + 0.45 * 255)) + (255,)
     foto = info.get("foto")
     if foto is not None:
         im = foto.convert("RGB")
-        r = max(fw / im.width, fh / im.height)
-        im = im.resize((int(im.width * r + 1), int(im.height * r + 1)), Image.LANCZOS)
-        l, t = (im.width - fw) // 2, (im.height - fh) // 2
-        im = im.crop((l, t, l + fw, t + fh))
-        mask = Image.new("L", (fw, fh), 0)
-        ImageDraw.Draw(mask).rounded_rectangle([0, 0, fw - 1, fh - 1], int(14 * s), fill=255)
-        capa.paste(im, (int(40 * s), fy), mask)
-        dr.rounded_rectangle([int(40 * s), fy, int(40 * s) + fw, fy + fh], int(14 * s),
-                             outline=(220, 200, 160, 255), width=max(2, int(3 * s)))
+        r_ = max(pw / im.width, ph / im.height)
+        im = im.resize((int(im.width * r_ + 1), int(im.height * r_ + 1)), Image.LANCZOS)
+        l, t = (im.width - pw) // 2, (im.height - ph) // 2
+        im = im.crop((l, t, l + pw, t + ph))
+        mask = Image.new("L", (pw, ph), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, pw - 1, ph - 1], int(12 * s), fill=255)
+        capa.paste(im, (x_t, fy), mask)
     else:
-        dr.rounded_rectangle([int(40 * s), fy, int(40 * s) + fw, fy + fh], int(14 * s),
-                             fill=(20, 28, 40, 200), outline=(220, 200, 160, 255), width=max(2, int(3 * s)))
-        fc = _fuente(F, "light", int(20 * s))
-        dr.text((int(40 * s) + fw / 2, fy + fh / 2), "foto de la especie", font=fc,
-                fill=(200, 200, 200, 160), anchor="mm")
-    fi = _fuente(F, "italic", int(20 * s))
-    dr.text((int(40 * s) + fw / 2, fy + fh + int(10 * s)), info["cientifico"], font=fi,
-            fill=(230, 230, 230, 230), anchor="ma")
+        dr.rounded_rectangle([x_t, fy, x_t + pw, fy + ph], int(12 * s), fill=(22, 28, 38, 220))
+        fc = _fuente(F, "light", int(21 * s))
+        dr.text((x_t + pw / 2, fy + ph / 2), "foto de la especie", font=fc, fill=(190, 195, 205, 170), anchor="mm")
+    dr.rounded_rectangle([x_t, fy, x_t + pw, fy + ph], int(12 * s), outline=borde, width=max(2, int(3 * s)))
+    fi = _fuente(F, "regular", int(20 * s))
+    dr.text((x_t + pw / 2, y_cient), info["cientifico"], font=fi, fill=(220, 222, 228, 235), anchor="ma")
     if info.get("foto_credito"):
         fc = _fuente(F, "light", int(13 * s))
-        dr.text((int(40 * s) + fw / 2, fy + fh + int(36 * s)), info["foto_credito"], font=fc,
-                fill=(200, 200, 200, 170), anchor="ma")
+        dr.text((x_t + pw / 2, y_cient + 28 * s), info["foto_credito"], font=fc, fill=(190, 192, 200, 170), anchor="ma")
 
     # ---- leyenda ----
-    lx = int(40 * s) + fw + int(34 * s)
-    ly = fy + fh - int(110 * s)
-    fL = _fuente(F, "bold", int(24 * s)); fl = _fuente(F, "regular", int(18 * s))
-    dr.text((lx, ly), "Brillo: muchos registros", font=fL, fill=(235, 250, 215, 255))
-    dr.text((lx, ly + int(36 * s)), "Líneas: por dónde vuelan", font=fl, fill=(225, 225, 225, 230))
-    dr.text((lx, ly + int(62 * s)), "estimado con %s registros," % format(info["n_registros"], ",").replace(",", " "),
-            font=fl, fill=(200, 200, 200, 210))
-    dr.text((lx, ly + int(86 * s)), "semana a semana", font=fl, fill=(200, 200, 200, 210))
+    fL = _fuente(F, "bold", int(30 * s)); fl = _fuente(F, "regular", int(21 * s))
+    ly = H - int(178 * s)
+    dr.text((x_t, ly), info.get("leyenda", "Brillo: muchos reportes"), font=fL, fill=(255, 255, 255, 255), anchor="ls")
+    dr.text((x_t, ly + 32 * s), "Líneas: por dónde vuelan", font=fl, fill=(205, 208, 215, 230), anchor="ls")
+    dr.text((x_t, ly + 58 * s), "según %s reportes, semana a semana" % format(info["n_registros"], ",").replace(",", " "),
+            font=fl, fill=(205, 208, 215, 230), anchor="ls")
 
     # ---- créditos ----
-    fc = _fuente(F, "light", int(15 * s))
-    yc = H - int(52 * s)
+    fc = _fuente(F, "regular", int(15 * s))
+    yc = H - int(62 * s)
     for k, linea in enumerate(info["creditos"]):
-        dr.text((W / 2, yc + k * int(20 * s)), linea, font=fc, fill=(205, 205, 205, 190), anchor="ma")
+        while dr.textlength(linea, font=fc) > W - 30 * s and fc.size > 9:
+            fc = _fuente(F, "regular", fc.size - 1)
+        dr.text((W / 2, yc + k * int(21 * s)), linea, font=fc, fill=(185, 188, 198, 200), anchor="ma")
     if info.get("marca_prueba"):
         fm = _fuente(F, "bold", int(30 * s))
-        dr.text((W / 2, H * 0.40), info["marca_prueba"], font=fm, fill=(255, 120, 100, 150), anchor="mm")
+        dr.text((W * 0.62, H * 0.47), info["marca_prueba"], font=fm, fill=(255, 120, 100, 140), anchor="mm")
     return capa
 
 
@@ -627,27 +666,34 @@ def estacion(doy):
 
 
 def capa_reloj(W, H, doy, F):
-    """Estación + reloj anual con la fecha (arriba a la izquierda)."""
+    """Estación + reloj anual con marcas de mes y la fecha (arriba a la izquierda)."""
     s = min(W, H) / 1080.0
-    capa = Image.new("RGBA", (int(260 * s), int(330 * s)), (0, 0, 0, 0))
+    capa = Image.new("RGBA", (int(320 * s), int(420 * s)), (0, 0, 0, 0))
     dr = ImageDraw.Draw(capa)
-    fE = _fuente(F, "bold", int(40 * s))
-    _texto_sombra(dr, (int(18 * s), int(18 * s)), estacion(doy), fE)
-    cx, cy, R = int(110 * s), int(175 * s), int(70 * s)
-    dr.ellipse([cx - R, cy - R, cx + R, cy + R], outline=(255, 255, 255, 220), width=max(2, int(2.5 * s)))
+    fE = _fuente(F, "black", int(50 * s))
+    _texto_sombra(dr, (int(26 * s), int(118 * s)), estacion(doy), fE, anchor="ls", sombra=(0, 0, 0, 120))
+    cx, cy, R = int(122 * s), int(268 * s), int(76 * s)
+    dr.ellipse([cx - R, cy - R, cx + R, cy + R], outline=(205, 208, 215, 200), width=max(1, int(1.6 * s)))
+    for k in range(12):                      # marcas en el límite de cada mes
+        a = 2 * math.pi * k / 12 - math.pi / 2
+        r1, r2 = R - 6 * s, R + 6 * s
+        dr.line([(cx + r1 * math.cos(a), cy + r1 * math.sin(a)), (cx + r2 * math.cos(a), cy + r2 * math.sin(a))],
+                fill=(205, 208, 215, 210), width=max(1, int(1.6 * s)))
     fi = _fuente(F, "medium", int(15 * s))
     for k, l in enumerate(INICIALES):
         a = 2 * math.pi * (k + 0.5) / 12 - math.pi / 2
-        dr.text((cx + (R + 15 * s) * math.cos(a), cy + (R + 15 * s) * math.sin(a)), l, font=fi,
-                fill=(220, 220, 220, 200), anchor="mm")
+        dr.text((cx + (R + 22 * s) * math.cos(a), cy + (R + 22 * s) * math.sin(a)), l, font=fi,
+                fill=(200, 203, 210, 220), anchor="mm")
     a = 2 * math.pi * (doy - 1) / 365.0 - math.pi / 2
     px, py = cx + R * math.cos(a), cy + R * math.sin(a)
-    rr = 7 * s
+    qx, qy = cx + (R - 22 * s) * math.cos(a), cy + (R - 22 * s) * math.sin(a)
+    dr.line([(px, py), (qx, qy)], fill=(255, 255, 255, 255), width=max(2, int(3 * s)))
+    rr = 7.5 * s
     dr.ellipse([px - rr, py - rr, px + rr, py + rr], fill=(255, 255, 255, 255))
     fecha = dt.date(2021, 1, 1) + dt.timedelta(days=int(doy) - 1)
-    fM = _fuente(F, "bold", int(26 * s)); fD = _fuente(F, "medium", int(24 * s))
-    dr.text((cx, cy - 12 * s), MESES[fecha.month - 1], font=fM, fill=(255, 255, 255, 255), anchor="mm")
-    dr.text((cx, cy + 18 * s), str(fecha.day), font=fD, fill=(255, 255, 255, 255), anchor="mm")
+    fM = _fuente(F, "black", int(32 * s)); fD = _fuente(F, "semibold", int(30 * s))
+    dr.text((cx, cy - 16 * s), MESES[fecha.month - 1], font=fM, fill=(255, 255, 255, 255), anchor="mm")
+    dr.text((cx, cy + 22 * s), str(fecha.day), font=fD, fill=(255, 255, 255, 255), anchor="mm")
     return capa
 
 
@@ -663,9 +709,9 @@ def _salpicar(A, x, y, w):
         np.add.at(A.ravel(), yi[ok] * W + xi[ok], (w * ww)[ok])
 
 
-def render_video(tray, enc, bg, estatica, salida, segundos=55, fps=30, estela=14,
+def render_video(tray, enc, bg, estatica, salida, segundos=55, fps=30, estela=26,
                  dir_fuentes=".", intensidad=1.0, solo_frames=None, progreso=None,
-                 crf=18, rango=None):
+                 crf=18, rango=None, color=COLOR_OTRA):
     """Dibuja y codifica. `solo_frames`: lista de índices para guardar fotogramas sueltos
     (devuelve las imágenes) en lugar de hacer el video."""
     W, H = enc.W, enc.H
@@ -678,7 +724,9 @@ def render_video(tray, enc, bg, estatica, salida, segundos=55, fps=30, estela=14
     paso = 52.0 / total
     sub = 3
     doy0 = tray["semanas"][0] * 7 + 1
-    gain = 0.55 * intensidad * (6000.0 / n)
+    gain = 1.15 * intensidad * (6000.0 / n) * (W * H) / (1080.0 * 1920.0)   # misma luz a cualquier tamaño
+    C = color_rgb(color) if isinstance(color, str) else np.asarray(color, np.float32)
+    C_claro = C + (1 - C) * 0.55          # núcleos de las zonas densas, casi blancos
     proc = None
     if solo_frames is None:
         proc = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
@@ -710,21 +758,21 @@ def render_video(tray, enc, bg, estatica, salida, segundos=55, fps=30, estela=14
                 p = prev * (1 - t) + cur * t
                 _salpicar(A, p[:, 0], p[:, 1], np.full(n, wk / sub, np.float32))
             prev = cur
-        brillo = (A * 1.0 + cabeza * 1.4)
-        halo = ndimage.gaussian_filter(A + cabeza, 1.6) * 1.6
+        brillo = (A * 1.0 + cabeza * 1.6)
+        halo = ndimage.gaussian_filter(A + cabeza, 1.4) * 1.3
         nube = ndimage.zoom(ndimage.gaussian_filter(ndimage.zoom(A + cabeza, 0.25, order=1), 5.0),
-                            4, order=1)[:H, :W] * 1.6
+                            4, order=1)[:H, :W] * 1.1
         if nube.shape != (H, W):
             nube = np.pad(nube, ((0, H - nube.shape[0]), (0, W - nube.shape[1])))
-        L = 1 - np.exp(-(brillo * 1.8 + halo + nube) * gain)
-        Lb = 1 - np.exp(-(brillo * 0.25 + nube * 0.6) * gain * 0.5)   # núcleos casi blancos
-        col = L[..., None] * VERDE + Lb[..., None] * (BLANCO_VERDE - VERDE) * 0.8
+        L = 1 - np.exp(-(brillo * 2.2 + halo + nube) * gain)
+        Lb = 1 - np.exp(-(brillo * 0.12 + nube * 0.30) * gain * 0.35)
+        col = L[..., None] * C + Lb[..., None] * (C_claro - C)
         img = bg + (1 - bg) * np.clip(col, 0, 1)
         img = img * (1 - est_a) + est_rgb * est_a
         out = Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8), "RGB")
         doy = int((doy0 - 1 + f * paso * 7) % 365) + 1
         rel = capa_reloj(W, H, doy, dir_fuentes)
-        out.paste(rel, (int(10 * min(W, H) / 1080), int(60 * min(W, H) / 1080)), rel)
+        out.paste(rel, (0, 0), rel)
         if proc is not None:
             proc.stdin.write(out.tobytes())
         else:
@@ -741,7 +789,7 @@ def creditos_texto(datos, especie_cientifico, extra=None):
     a1, a2 = datos.get("anios", ("", ""))
     lineas = ["Datos: registros de %s vía GBIF.org (sobre todo eBird), %s–%s, consultados %s; CC0, CC BY y CC BY-NC" %
               (especie_cientifico, a1, a2, datos.get("consultado", "")),
-              "Fondo: NASA Blue Marble · Costas y fronteras: GSHHG · @elisaurysuárez | Inspirado en Milos Popovic"]
+              "Relieve: Natural Earth · Costas y fronteras: GSHHG · @elisaurysuárez | Inspirado en Milos Popovic"]
     if extra:
         lineas.insert(1, extra)
     return lineas
@@ -811,8 +859,9 @@ def alturas_dem(picos=PICOS, radio_m=300):
 # ==========================================================================
 # 6. Todo junto
 # ==========================================================================
-def preparar(datos, nombre, cientifico, W=1080, H=1920, n=6000, semana_ini=30, capas=None,
-             dir_fuentes=".", foto=None, foto_credito=None, marca_prueba=None, progreso=None):
+def preparar(datos, nombre, cientifico, W=1080, H=1920, n=8000, semana_ini=30, capas=None,
+             dir_fuentes=".", foto=None, foto_credito=None, marca_prueba=None, progreso=None,
+             color=None):
     capas = dict(capas or {})
     enc = encuadre_auto(datos, W, H)
     if progreso: progreso(0.05, "fondo")
@@ -821,7 +870,10 @@ def preparar(datos, nombre, cientifico, W=1080, H=1920, n=6000, semana_ini=30, c
     dens = densidades_semanales(datos, enc, tierra=tierra)
     if progreso: progreso(0.25, "trayectorias (transporte óptimo, semana a semana)")
     tray = trayectorias(dens, n=n, semana_ini=semana_ini)
+    if color is None:
+        color = next((v[2] for v in ESPECIES.values() if v[0] == cientifico), COLOR_OTRA)
     info = {"nombre": nombre, "cientifico": cientifico, "n_registros": int(len(datos["lat"])),
+            "color": color_rgb(color), "color_hex": color,
             "creditos": creditos_texto(datos, cientifico), "foto": foto,
             "foto_credito": foto_credito, "marca_prueba": marca_prueba}
     if capas.get("picos"):
@@ -830,7 +882,7 @@ def preparar(datos, nombre, cientifico, W=1080, H=1920, n=6000, semana_ini=30, c
         info["creditos"][0] += " · Alturas: Copernicus GLO-90"
     capas["dir_fuentes"] = dir_fuentes
     est = capa_estatica(enc, capas, info)
-    return {"enc": enc, "bg": bg, "tray": tray, "estatica": est, "info": info, "dens": dens}
+    return {"enc": enc, "bg": bg, "tray": tray, "estatica": est, "info": info, "dens": dens, "color": color}
 
 
 def mp4_a_gif(mp4, gif, ancho=480, fps=12, segundos=None, colores=128):

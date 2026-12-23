@@ -2,9 +2,11 @@
 
 [![Abrir en Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Eliu0731/aves_migratorias/blob/main/aves_migratorias_rd.ipynb)
 
-Mapa animado de estelas, semana a semana, de aves migratorias que pasan el invierno en La Española. Cada línea es un ave que viaja de una semana a la siguiente, y las zonas brillantes son donde hay muchos registros. Sale en MP4 (vertical u horizontal) o en GIF.
+Mapa animado de estelas, semana a semana, de aves migratorias que pasan el invierno en La Española. Cada línea es un ave que viaja de una semana a la siguiente, y las zonas brillantes son donde hay muchos registros. Las estelas toman el color del ave cuando es un color vivo. Sale en MP4 (vertical u horizontal) o en GIF.
 
-![Prueba con datos sintéticos](ejemplos/prueba_bicknell_sintetico.gif)
+![Prueba con datos sintéticos](ejemplos/prueba_estilo_sintetico.gif)
+
+![Colores por especie](ejemplos/colores_por_especie_sintetico.jpg)
 
 *La animación de ejemplo usa datos sintéticos, solo para mostrar el estilo. En Colab se usan registros reales de GBIF.*
 
@@ -17,20 +19,20 @@ Mapa animado de estelas, semana a semana, de aves migratorias que pasan el invie
 
 ## Especies del panel
 
-| Nombre en el mapa | Nombre científico | Nombre en inglés |
-|---|---|---|
-| Zorzal de Bicknell | *Catharus bicknelli* | Bicknell's Thrush |
-| Reinita azul | *Setophaga caerulescens* | Black-throated Blue Warbler |
-| Candelita | *Setophaga ruticilla* | American Redstart |
-| Pegapalo | *Mniotilta varia* | Black-and-white Warbler |
-| Reinita tigrina | *Setophaga tigrina* | Cape May Warbler |
-| Reinita galana | *Setophaga discolor* | Prairie Warbler |
-| Reinita palmar | *Setophaga palmarum* | Palm Warbler |
-| Pizpita dorada | *Seiurus aurocapilla* | Ovenbird |
-| Reinita pechidorada | *Setophaga americana* | Northern Parula |
-| Reinita de Swainson | *Limnothlypis swainsonii* | Swainson's Warbler |
+| Nombre en el mapa | Nombre científico | Nombre en inglés | Color de las estelas |
+|---|---|---|---|
+| Zorzal de Bicknell | *Catharus bicknelli* | Bicknell's Thrush | rosa intenso (alterno: el ave es parda) |
+| Reinita azul | *Setophaga caerulescens* | Black-throated Blue Warbler | azul del dorso del macho |
+| Candelita | *Setophaga ruticilla* | American Redstart | naranja de los parches del macho |
+| Pegapalo | *Mniotilta varia* | Black-and-white Warbler | verde lima (alterno: el ave es blanca y negra) |
+| Reinita tigrina | *Setophaga tigrina* | Cape May Warbler | amarillo del pecho |
+| Reinita galana | *Setophaga discolor* | Prairie Warbler | amarillo limón del pecho |
+| Reinita palmar | *Setophaga palmarum* | Palm Warbler | amarillo de la cola y el pecho |
+| Pizpita dorada | *Seiurus aurocapilla* | Ovenbird | naranja de la corona |
+| Reinita pechidorada | *Setophaga americana* | Northern Parula | amarillo de la garganta |
+| Reinita de Swainson | *Limnothlypis swainsonii* | Swainson's Warbler | cian (alterno: el ave es parda) |
 
-También puedes escribir cualquier otra especie por su nombre científico.
+El color sale del ave cuando el ave tiene un color vivo; si es parda, gris o blanca y negra, se usa otro color vivo para que las estelas se lean sobre el fondo oscuro. En el panel se puede cambiar. También puedes escribir cualquier otra especie por su nombre científico y elegir su color.
 
 ## Capas
 
@@ -47,11 +49,11 @@ Es una animación de dónde se registra la especie, no un seguimiento por GPS: e
 ## Fuentes y licencias
 
 - **Registros:** GBIF.org (eBird y otros conjuntos), con licencias CC0, CC BY y CC BY-NC según el registro. Para una publicación, conviene crear en GBIF un *derived dataset* con DOI a partir de los conjuntos usados.
-- **Fondo:** NASA Blue Marble (dominio público).
+- **Relieve:** Natural Earth Shaded Relief (dominio público), incluido en `basemap-data`.
 - **Costas, fronteras y ríos:** GSHHG, incluidos en `basemap-data`.
 - **Alturas de los picos:** Copernicus DEM GLO-90 (© DLR e.V. 2010–2014 y © Airbus Defence and Space GmbH 2014–2018, distribuido por ESA y AWS Open Data).
 - **Foto de la tarjeta:** iNaturalist, solo con licencia abierta y con su crédito.
-- **Tipografía:** Fira Sans (SIL Open Font License).
+- **Tipografía:** Montserrat y Fira Sans (SIL Open Font License).
 
 ## Créditos
 
