@@ -10,6 +10,8 @@ Mapa animado de estelas, semana a semana, de aves migratorias que pasan el invie
 
 *La animación de ejemplo usa datos sintéticos, solo para mostrar el estilo. En Colab se usan registros reales de GBIF.*
 
+> **Nuevo:** [aves que se mueven dentro de RD](dentro_rd/) (subidas y bajadas por las montañas, aves de verano y de invierno), con su propio cuaderno de Colab.
+
 ## Cómo usarlo
 
 1. Abre el cuaderno con el botón **Abrir en Colab**.
