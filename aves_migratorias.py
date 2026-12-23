@@ -942,7 +942,7 @@ def preparar(datos, nombre, cientifico, W=1080, H=1920, n=8000, semana_ini=30, c
     px_, py_ = enc.a_px(datos["lon"], datos["lat"])
     dentro = int((np.isfinite(px_) & np.isfinite(py_) & (px_ >= 0) & (px_ < W) & (py_ >= 0) & (py_ < H)).sum())
     diag = {"version": VERSION, "registros_validos": int(len(datos["lat"])), "dentro_del_mapa": dentro,
-            "centro": (round(enc.lat_c, 2), round(enc.lon_c, 2)), "alto_km": int(enc.alto_m / 1000)}
+            "centro": "%.1f, %.1f" % (enc.lat_c, enc.lon_c), "alto_km": int(enc.alto_m / 1000)}
     print("Diagnóstico (v%s): %d registros válidos, %d dentro del mapa; centro %.1f, %.1f; alto del mapa %d km"
           % (VERSION, diag["registros_validos"], dentro, enc.lat_c, enc.lon_c, diag["alto_km"]))
     if progreso: progreso(0.05, "fondo")
