@@ -88,6 +88,7 @@ MARES = [("OCÉANO ATLÁNTICO", 30.0, -62.0), ("MAR CARIBE", 14.8, -75.0), ("OC�
 # ==========================================================================
 # 1. Datos de GBIF
 # ==========================================================================
+VERSION = "2026-12-23d"
 _SESION = None
 
 
@@ -303,25 +304,43 @@ class Encuadre:
         return self.inv.transform(*self.px_a_m(px, py))
 
 
-def encuadre_auto(datos, W=1080, H=1920, incluir=((-71.0, 19.0),), margen=0.12):
-    """Elige centro y escala a partir de los registros (percentiles 1–99) e incluye RD."""
+ALTO_VISIBLE_MAX_KM = 6000.0   # alto máximo de la zona del mapa con datos (evita encuadres de medio planeta)
+
+
+def encuadre_auto(datos, W=1080, H=1920, incluir=((-71.0, 19.0),), margen=0.10):
+    """Elige centro y escala a partir de los registros (percentiles 3–97) e incluye RD.
+
+    En vertical el 34 % de abajo queda para la tarjeta. Si los registros cubren un área
+    muy ancha (aves que crían de Alaska a Terranova), el alto se limita a ALTO_VISIBLE_MAX_KM
+    y el encuadre se corre para que RD quede siempre dentro; lo que sobra a los lados se corta.
+    Sin este límite, un mapa vertical de una especie de cría muy amplia pasaba de 20 000 km de
+    alto, se salía del globo y el mapa quedaba vacío ("Ningún registro cae dentro del mapa")."""
     lon, lat = np.asarray(datos["lon"], float), np.asarray(datos["lat"], float)
     ok = np.isfinite(lon) & np.isfinite(lat)
     lon, lat = lon[ok], lat[ok]
-    lo1, lo2 = np.percentile(lon, [1, 99]); la1, la2 = np.percentile(lat, [1, 99])
+    lo1, lo2 = np.percentile(lon, [3, 97]); la1, la2 = np.percentile(lat, [3, 97])
     for (x, y) in incluir:
         lo1, lo2 = min(lo1, x), max(lo2, x); la1, la2 = min(la1, y), max(la2, y)
     lon_c, lat_c = (lo1 + lo2) / 2, (la1 + la2) / 2
     e = Encuadre(lon_c, lat_c, 1000, W, H)
-    xs, ys = e.fwd.transform(np.array([lo1, lo2, lo1, lo2, lon_c, lon_c]),
-                             np.array([la1, la1, la2, la2, la1, la2]))
+    bl = np.linspace(lo1, lo2, 25); bt = np.linspace(la1, la2, 25)
+    xs, ys = e.fwd.transform(np.r_[bl, bl, np.full(25, lo1), np.full(25, lo2)],
+                             np.r_[np.full(25, la1), np.full(25, la2), bt, bt])
     ancho, alto = (xs.max() - xs.min()), (ys.max() - ys.min())
-    alto_m = max(alto, ancho * H / W) * (1 + 2 * margen)
-    # en vertical deja espacio abajo para la tarjeta (el 25 % inferior del lienzo)
+    xc, yc = (xs.max() + xs.min()) / 2, (ys.max() + ys.min()) / 2
     reserva = 0.34 if H > W else 0.0
-    alto_m /= (1 - reserva)
-    dy = -(alto_m * reserva * 0.5)
-    return Encuadre(lon_c, lat_c, alto_m / 1000.0, W, H, 0.0, dy / 1000.0)
+    alto_vis = max(alto, ancho * H / W) * (1 + 2 * margen)
+    alto_vis = min(alto_vis, ALTO_VISIBLE_MAX_KM * 1000.0)
+    ancho_vis = alto_vis * W / H
+    # RD (u otro punto de `incluir`) dentro, con un margen del 15 %
+    xr, yr = e.fwd.transform(np.array([p[0] for p in incluir]), np.array([p[1] for p in incluir]))
+    for a, b in zip(xr, yr):
+        mx, my = ancho_vis * 0.35, alto_vis * 0.35
+        xc = min(max(xc, a - mx), a + mx)
+        yc = min(max(yc, b - my), b + my)
+    alto_m = alto_vis / (1 - reserva)
+    dy = yc - alto_m * reserva * 0.5
+    return Encuadre(lon_c, lat_c, alto_m / 1000.0, W, H, xc / 1000.0, dy / 1000.0)
 
 
 def _ruta_basemap_data():
@@ -339,6 +358,8 @@ def fondo(enc):
     w, h = im.size
     py, px = np.mgrid[0:enc.H, 0:enc.W].astype(np.float64)
     lon, lat = enc.px_a_lonlat(px + 0.5, py + 0.5)
+    fuera = ~(np.isfinite(lon) & np.isfinite(lat))
+    lon = np.where(fuera, 0.0, lon); lat = np.where(fuera, 0.0, lat)
     fx = (lon + 180.0) / 360.0 * w - 0.5
     fy = (90.0 - lat) / 180.0 * h - 0.5
     x0, x1 = int(max(0, np.floor(fx.min()) - 2)), int(min(w, np.ceil(fx.max()) + 3))
@@ -360,6 +381,7 @@ def fondo(enc):
     # mar: más claro sobre la plataforma (cerca de la costa), muy oscuro en lo profundo
     prof = np.clip((0.80 - lum) * 1.6, 0, 1)
     mar = np.stack([0.045 + 0.05 * (1 - prof), 0.060 + 0.06 * (1 - prof), 0.092 + 0.08 * (1 - prof)], -1)
+    agua = np.where(fuera, 1.0, agua); tierra = 1 - agua
     base = gris_rgb * tierra[..., None] + mar * agua[..., None]
     vy = np.linspace(-1, 1, enc.H)[:, None]; vx = np.linspace(-1, 1, enc.W)[None, :]
     vin = 1 - 0.30 * np.clip(vx ** 2 * 0.5 + vy ** 2 * 0.45, 0, 1)
@@ -429,6 +451,7 @@ def densidades_semanales(datos, enc, celda_px=28, sigma_celdas=1.3, tierra=None,
         t = ndimage.zoom(tierra.astype(float), 1.0 / celda_px, order=1)
         tt = np.zeros((ny, nx)); tt[pad:pad + t.shape[0], pad:pad + t.shape[1]] = t[:ny - 2 * pad, :nx - 2 * pad]
         tt = ndimage.maximum_filter(tt, 2)
+        tt = np.nan_to_num(tt, nan=0.0)
         Dt *= (0.08 + 0.92 * np.clip(tt * 1.6, 0, 1))[None]
     suma = Dt.sum(axis=(1, 2))
     llenas = np.flatnonzero(suma > 0)
@@ -916,6 +939,12 @@ def preparar(datos, nombre, cientifico, W=1080, H=1920, n=8000, semana_ini=30, c
         raise ValueError("Quedan solo %d registros con coordenadas válidas en las Américas; "
                          "prueba otros años u otra especie." % len(datos["lat"]))
     enc = encuadre_auto(datos, W, H)
+    px_, py_ = enc.a_px(datos["lon"], datos["lat"])
+    dentro = int((np.isfinite(px_) & np.isfinite(py_) & (px_ >= 0) & (px_ < W) & (py_ >= 0) & (py_ < H)).sum())
+    diag = {"version": VERSION, "registros_validos": int(len(datos["lat"])), "dentro_del_mapa": dentro,
+            "centro": (round(enc.lat_c, 2), round(enc.lon_c, 2)), "alto_km": int(enc.alto_m / 1000)}
+    print("Diagnóstico (v%s): %d registros válidos, %d dentro del mapa; centro %.1f, %.1f; alto del mapa %d km"
+          % (VERSION, diag["registros_validos"], dentro, enc.lat_c, enc.lon_c, diag["alto_km"]))
     if progreso: progreso(0.05, "fondo")
     bg, tierra = fondo(enc)
     if progreso: progreso(0.15, "densidades semanales")
@@ -934,7 +963,9 @@ def preparar(datos, nombre, cientifico, W=1080, H=1920, n=8000, semana_ini=30, c
         info["creditos"][0] += " · Alturas: Copernicus GLO-90"
     capas["dir_fuentes"] = dir_fuentes
     est = capa_estatica(enc, capas, info)
-    return {"enc": enc, "bg": bg, "tray": tray, "estatica": est, "info": info, "dens": dens, "color": color}
+    diag["semanas_rellenas"] = len(dens.get("semanas_rellenas", []))
+    return {"enc": enc, "bg": bg, "tray": tray, "estatica": est, "info": info, "dens": dens, "color": color,
+            "diag": diag}
 
 
 def mp4_a_gif(mp4, gif, ancho=480, fps=12, segundos=None, colores=128):
