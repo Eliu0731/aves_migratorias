@@ -195,7 +195,10 @@ def descargar_gbif(cientifico, anio_ini=2018, anio_fin=2025, por_mes=4000,
                     doy = dt.date(2021, int(m), int(d)).timetuple().tm_yday
                 except ValueError:
                     continue
-                filas.append((r["decimalLatitude"], r["decimalLongitude"], doy))
+                la, lo = r.get("decimalLatitude"), r.get("decimalLongitude")
+                if la is None or lo is None:
+                    continue
+                filas.append((la, lo, doy))
                 kd = r.get("datasetKey")
                 with candado:
                     datasets[kd] = datasets.get(kd, 0) + 1
@@ -235,6 +238,25 @@ def descargar_gbif(cientifico, anio_ini=2018, anio_fin=2025, por_mes=4000,
             "taxonKey": key, "datasets": datasets, "anios": (anio_ini, anio_fin),
             "consultado": dt.date.today().isoformat(), "fuente": "GBIF",
             "semanas_faltantes": len(pendientes)}
+
+
+def limpiar_datos(datos, lon_min=-170.0, lon_max=-20.0):
+    """Quita registros sin coordenadas (NaN), con coordenadas imposibles o en (0, 0), y los que
+    caen fuera de las Américas (aves extraviadas en Europa o Asia, o errores), que no son parte de
+    la ruta hacia RD y deforman el encuadre. Devuelve los datos limpios."""
+    la = np.asarray(datos["lat"], float); lo = np.asarray(datos["lon"], float)
+    doy = np.asarray(datos["doy"], float)
+    ok = np.isfinite(la) & np.isfinite(lo) & np.isfinite(doy)
+    ok &= (np.abs(la) <= 90) & (lo >= -180) & (lo <= 180) & ~((la == 0) & (lo == 0))
+    n_malas = int((~ok).sum())
+    ok &= (lo >= lon_min) & (lo <= lon_max)
+    n_fuera = int((~ok).sum()) - n_malas
+    out = dict(datos)
+    out.update(lat=la[ok], lon=lo[ok], doy=doy[ok].astype(int))
+    if n_malas or n_fuera:
+        print("Limpieza: se quitaron %d registros sin coordenadas válidas y %d fuera de las Américas; quedan %d."
+              % (n_malas, n_fuera, int(ok.sum())))
+    return out
 
 
 def guardar_datos(datos, ruta):
@@ -283,7 +305,9 @@ class Encuadre:
 
 def encuadre_auto(datos, W=1080, H=1920, incluir=((-71.0, 19.0),), margen=0.12):
     """Elige centro y escala a partir de los registros (percentiles 1–99) e incluye RD."""
-    lon, lat = datos["lon"], datos["lat"]
+    lon, lat = np.asarray(datos["lon"], float), np.asarray(datos["lat"], float)
+    ok = np.isfinite(lon) & np.isfinite(lat)
+    lon, lat = lon[ok], lat[ok]
     lo1, lo2 = np.percentile(lon, [1, 99]); la1, la2 = np.percentile(lat, [1, 99])
     for (x, y) in incluir:
         lo1, lo2 = min(lo1, x), max(lo2, x); la1, la2 = min(la1, y), max(la2, y)
@@ -409,7 +433,10 @@ def densidades_semanales(datos, enc, celda_px=28, sigma_celdas=1.3, tierra=None,
     suma = Dt.sum(axis=(1, 2))
     llenas = np.flatnonzero(suma > 0)
     if len(llenas) == 0:
-        raise ValueError("Ningún registro cae dentro del mapa; prueba otros años u otra especie.")
+        dentro = np.isfinite(px) & np.isfinite(py) & (px >= 0) & (px < enc.W) & (py >= 0) & (py < enc.H)
+        raise ValueError("Ningún registro cae dentro del mapa (%d registros, %d dentro del cuadro; "
+                         "centro del mapa %.1f, %.1f). Prueba otros años u otra especie."
+                         % (len(px), int(dentro.sum()), enc.lat_c, enc.lon_c))
     Dt[llenas] /= suma[llenas][:, None, None]
     # Semanas sin registros dentro del mapa: se rellenan mezclando la semana con datos
     # anterior y la siguiente (en ciclo), para que las aves no desaparezcan ni falle el video.
@@ -884,6 +911,10 @@ def preparar(datos, nombre, cientifico, W=1080, H=1920, n=8000, semana_ini=30, c
              dir_fuentes=".", foto=None, foto_credito=None, marca_prueba=None, progreso=None,
              color=None):
     capas = dict(capas or {})
+    datos = limpiar_datos(datos)
+    if len(datos["lat"]) < 300:
+        raise ValueError("Quedan solo %d registros con coordenadas válidas en las Américas; "
+                         "prueba otros años u otra especie." % len(datos["lat"]))
     enc = encuadre_auto(datos, W, H)
     if progreso: progreso(0.05, "fondo")
     bg, tierra = fondo(enc)
