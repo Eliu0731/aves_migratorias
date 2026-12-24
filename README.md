@@ -120,6 +120,10 @@ Es una animación de dónde se registra la especie, no un seguimiento por GPS: u
 - **Foto de la tarjeta:** iNaturalist, solo con licencia abierta y con su crédito.
 - **Tipografía:** Montserrat y Fira Sans (SIL Open Font License).
 
+## Licencia
+
+El código tiene licencia [MIT](LICENSE). Los datos y las fotos conservan la suya: los registros de GBIF y las fotos de iNaturalist pueden ser CC BY-NC (sin uso comercial), así que revisa los créditos de cada video antes de usarlo con fines comerciales.
+
 ## Créditos
 
 @elisaurysuárez
